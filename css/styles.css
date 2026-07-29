@@ -313,7 +313,7 @@ section[id] { scroll-margin-top: var(--header-h); }
 }
 
 /* ===== Services ===== */
-.services-grid { grid-template-columns: repeat(3, 1fr); }
+.services-grid { grid-template-columns: repeat(4, 1fr); }
 .service-card {
   position: relative;
   padding: 32px 28px;
@@ -692,13 +692,13 @@ section[id] { scroll-margin-top: var(--header-h); }
    Responsive
    ========================================================= */
 @media (max-width: 1080px) {
+  .services-grid { grid-template-columns: repeat(2, 1fr); }
   .gallery-grid { grid-template-columns: repeat(2, 1fr); }
   .process-grid { grid-template-columns: repeat(2, 1fr); }
   .footer-grid { grid-template-columns: 1fr 1fr; }
 }
 
 @media (max-width: 860px) {
-  .services-grid { grid-template-columns: 1fr; }
   .membership-banner { flex-direction: column; text-align: center; padding: 40px 32px; }
   .membership-actions { justify-content: center; }
 }
@@ -733,7 +733,7 @@ section[id] { scroll-margin-top: var(--header-h); }
 }
 
 @media (max-width: 720px) {
-  .gallery-grid, .process-grid { grid-template-columns: 1fr; }
+  .services-grid, .gallery-grid, .process-grid { grid-template-columns: 1fr; }
   .form-row { grid-template-columns: 1fr; }
   .footer-grid { grid-template-columns: 1fr; gap: 34px; }
   .cta-inner { flex-direction: column; text-align: center; }
