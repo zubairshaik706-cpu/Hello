@@ -264,6 +264,12 @@ section[id] { scroll-margin-top: var(--header-h); }
 @keyframes carFadeIn { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: var(--car-opacity); transform: translateY(0) scale(1); } }
 @keyframes carFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
 
+.car-shadow { fill: #000; opacity: .28; }
+.car-wheel circle { fill: none; stroke: currentColor; stroke-width: 2.5; }
+.car-wheel .car-rim { fill: currentColor; fill-opacity: .18; stroke-width: 1.6; }
+.car-wheel line { stroke: currentColor; stroke-width: 1.2; opacity: .55; }
+.car-headlight, .car-taillight { fill: var(--gold-400); opacity: .85; }
+
 .sparkle {
   color: var(--gold-400);
   opacity: 0;
