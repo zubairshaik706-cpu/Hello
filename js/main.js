@@ -97,53 +97,6 @@
     };
   }
 
-  /* ===== Booking modal ===== */
-  var modalOverlay = document.getElementById('modalOverlay');
-  var modalClose = document.getElementById('modalClose');
-  var modalTitle = document.getElementById('modalTitle');
-  var bkServiceSelect = document.getElementById('bk-service');
-  var bookingForm = document.getElementById('bookingForm');
-  var modalSuccess = document.getElementById('modalSuccess');
-  var lastFocusedEl = null;
-
-  function openModal(serviceName) {
-    lastFocusedEl = document.activeElement;
-    if (serviceName) {
-      modalTitle.textContent = 'Book: ' + serviceName;
-      var optionExists = Array.prototype.some.call(bkServiceSelect.options, function (o) { return o.value === serviceName || o.text === serviceName; });
-      if (optionExists) bkServiceSelect.value = serviceName;
-    } else {
-      modalTitle.textContent = 'Book Your Appointment';
-      bkServiceSelect.value = '';
-    }
-    modalOverlay.classList.add('show');
-    document.body.style.overflow = 'hidden';
-    var firstField = document.getElementById('bk-name');
-    setTimeout(function () { firstField.focus(); }, 250);
-  }
-  function closeModal() {
-    modalOverlay.classList.remove('show');
-    document.body.style.overflow = '';
-    modalSuccess.classList.remove('show');
-    bookingForm.reset();
-    clearInvalid(bookingForm);
-    if (lastFocusedEl) lastFocusedEl.focus();
-  }
-
-  document.querySelectorAll('[data-open-modal]').forEach(function (btn) {
-    btn.addEventListener('click', function (e) {
-      e.preventDefault();
-      openModal(btn.getAttribute('data-service'));
-    });
-  });
-  modalClose.addEventListener('click', closeModal);
-  modalOverlay.addEventListener('click', function (e) {
-    if (e.target === modalOverlay) closeModal();
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && modalOverlay.classList.contains('show')) closeModal();
-  });
-
   /* ===== Generic form validation helpers ===== */
   function clearInvalid(form) {
     form.querySelectorAll('.form-field').forEach(function (field) {
@@ -174,19 +127,285 @@
     });
   });
 
-  bookingForm.addEventListener('submit', function (e) {
-    e.preventDefault();
-    if (!validateForm(bookingForm)) return;
-    modalSuccess.classList.add('show');
-    var submitBtn = bookingForm.querySelector('button[type="submit"]');
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Request Sent ✓';
-    showToast('Booking request received — we will confirm shortly.');
-    setTimeout(function () {
-      closeModal();
-      submitBtn.disabled = false;
-      submitBtn.textContent = 'Confirm Booking Request';
-    }, 2200);
+  /* ===== Booking wizard ===== */
+  // Fill in real Square Payment Link URLs here once available (one fixed-price link per service).
+  var SQUARE_LINKS = {
+    'Exterior Wash': '',
+    'Interior Only': '',
+    'Deluxe Wash': '',
+    'Premium Detail': '',
+    'Monthly Maintenance Detail': ''
+  };
+
+  var HOURS_BY_WEEKDAY = {
+    5: { open: 16, close: 20 }, // Friday 4pm-8pm
+    6: { open: 9, close: 19 },  // Saturday 9am-7pm
+    0: { open: 9, close: 17 }   // Sunday 9am-5pm
+  };
+
+  var modalOverlay = document.getElementById('modalOverlay');
+  var modalClose = document.getElementById('modalClose');
+  var wizardStepsEl = document.getElementById('wizardSteps');
+  var wizardPanels = Array.prototype.slice.call(document.querySelectorAll('.wizard-panel'));
+  var wizardBack = document.getElementById('wizardBack');
+  var wizardContinue = document.getElementById('wizardContinue');
+  var wizardDateInput = document.getElementById('wizard-date');
+  var wizardDateField = document.getElementById('wizardDateField');
+  var wizardTimeBlock = document.getElementById('wizardTimeBlock');
+  var wizardTimeGrid = document.getElementById('wizardTimeGrid');
+  var wizardPaymentTotal = document.getElementById('wizardPaymentTotal');
+  var wizardSummaryEmpty = document.getElementById('wizardSummaryEmpty');
+  var wizardSummaryList = document.getElementById('wizardSummaryList');
+  var lastFocusedEl = null;
+
+  var STEP_ORDER = ['1', '2', '3', '4', '5', 'done'];
+  var wizardState = { step: '1', service: null, price: 0, unit: '', date: null, time: null, vehicle: null, upcharge: 0, name: '', phone: '', email: '' };
+
+  var todayStr = new Date().toISOString().slice(0, 10);
+  wizardDateInput.setAttribute('min', todayStr);
+
+  function selectOption(grid, btn) {
+    grid.querySelectorAll('.wizard-option').forEach(function (o) { o.classList.remove('selected'); });
+    btn.classList.add('selected');
+  }
+
+  document.getElementById('wizardServiceGrid').addEventListener('click', function (e) {
+    var btn = e.target.closest('.wizard-option');
+    if (!btn) return;
+    selectOption(this, btn);
+    wizardState.service = btn.getAttribute('data-value');
+    wizardState.price = parseFloat(btn.getAttribute('data-price'));
+    wizardState.unit = btn.getAttribute('data-unit') || '';
+    updateSummary();
+    updateContinueEnabled();
+  });
+
+  document.getElementById('wizardVehicleGrid').addEventListener('click', function (e) {
+    var btn = e.target.closest('.wizard-option');
+    if (!btn) return;
+    selectOption(this, btn);
+    wizardState.vehicle = btn.getAttribute('data-value');
+    wizardState.upcharge = parseFloat(btn.getAttribute('data-upcharge'));
+    updateSummary();
+    updateContinueEnabled();
+  });
+
+  function formatHour(h) {
+    var period = h >= 12 ? 'PM' : 'AM';
+    var hour12 = h % 12;
+    if (hour12 === 0) hour12 = 12;
+    return hour12 + ':00 ' + period;
+  }
+
+  wizardDateInput.addEventListener('change', function () {
+    wizardState.time = null;
+    wizardTimeGrid.innerHTML = '';
+    if (!wizardDateInput.value) {
+      wizardDateField.classList.remove('invalid');
+      wizardTimeBlock.hidden = true;
+      updateSummary();
+      updateContinueEnabled();
+      return;
+    }
+    var parts = wizardDateInput.value.split('-');
+    var picked = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    var weekday = picked.getDay();
+    var range = HOURS_BY_WEEKDAY[weekday];
+
+    if (!range) {
+      wizardDateField.classList.add('invalid');
+      wizardTimeBlock.hidden = true;
+      wizardState.date = null;
+      updateSummary();
+      updateContinueEnabled();
+      return;
+    }
+
+    wizardDateField.classList.remove('invalid');
+    wizardState.date = picked.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+
+    for (var h = range.open; h < range.close; h++) {
+      var slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = 'wizard-option wizard-time-option';
+      slot.textContent = formatHour(h);
+      wizardTimeGrid.appendChild(slot);
+    }
+    wizardTimeBlock.hidden = false;
+    updateSummary();
+    updateContinueEnabled();
+  });
+
+  wizardTimeGrid.addEventListener('click', function (e) {
+    var btn = e.target.closest('.wizard-time-option');
+    if (!btn) return;
+    wizardTimeGrid.querySelectorAll('.wizard-time-option').forEach(function (o) { o.classList.remove('selected'); });
+    btn.classList.add('selected');
+    wizardState.time = btn.textContent;
+    updateSummary();
+    updateContinueEnabled();
+  });
+
+  function money(n) { return '$' + (Math.round(n * 100) / 100).toString(); }
+
+  function updateSummary() {
+    var hasAny = wizardState.service || wizardState.date || wizardState.vehicle;
+    wizardSummaryEmpty.hidden = !!hasAny;
+    wizardSummaryList.hidden = !hasAny;
+    if (!hasAny) return;
+
+    var total = (wizardState.price || 0) + (wizardState.upcharge || 0);
+    setRow('service', wizardState.service);
+    setRow('date', wizardState.date);
+    setRow('time', wizardState.time);
+    setRow('vehicle', wizardState.vehicle);
+    setRow('base', wizardState.price ? money(wizardState.price) + wizardState.unit : null);
+    setRow('upcharge', wizardState.upcharge ? '+' + money(wizardState.upcharge) : null);
+    wizardSummaryList.querySelector('[data-row="total"] dd').textContent = money(total) + wizardState.unit;
+    wizardPaymentTotal.textContent = money(total) + wizardState.unit;
+  }
+
+  function setRow(name, value) {
+    var dd = wizardSummaryList.querySelector('[data-row="' + name + '"] dd');
+    dd.textContent = value || '—';
+  }
+
+  function isStepValid(step) {
+    if (step === '1') return !!wizardState.service;
+    if (step === '2') return !!wizardState.date && !!wizardState.time;
+    if (step === '3') return !!wizardState.vehicle;
+    if (step === '4') {
+      var panel = document.querySelector('.wizard-panel[data-panel="4"]');
+      return panel.querySelector('#wizard-name').value.trim() !== '' &&
+        panel.querySelector('#wizard-phone').checkValidity() &&
+        panel.querySelector('#wizard-email').checkValidity();
+    }
+    return true;
+  }
+
+  function updateContinueEnabled() {
+    wizardContinue.disabled = !isStepValid(wizardState.step);
+  }
+
+  document.querySelectorAll('.wizard-panel[data-panel="4"] input').forEach(function (input) {
+    input.addEventListener('input', updateContinueEnabled);
+  });
+
+  function renderSteps() {
+    var currentIndex = STEP_ORDER.indexOf(wizardState.step);
+    wizardStepsEl.querySelectorAll('.wizard-step').forEach(function (stepEl) {
+      var idx = STEP_ORDER.indexOf(stepEl.getAttribute('data-step'));
+      stepEl.classList.remove('completed', 'current');
+      if (idx < currentIndex) stepEl.classList.add('completed');
+      else if (idx === currentIndex) stepEl.classList.add('current');
+    });
+    wizardStepsEl.querySelectorAll('.wizard-connector').forEach(function (line, i) {
+      line.classList.toggle('completed', i < currentIndex);
+    });
+  }
+
+  function goToStep(step) {
+    wizardState.step = step;
+    wizardPanels.forEach(function (panel) {
+      panel.classList.toggle('active', panel.getAttribute('data-panel') === step);
+    });
+    renderSteps();
+
+    var nav = wizardContinue.closest('.wizard-nav');
+    if (step === 'done') {
+      nav.style.display = 'none';
+    } else {
+      nav.style.display = '';
+      wizardBack.style.visibility = step === '1' ? 'hidden' : 'visible';
+      wizardContinue.innerHTML = step === '5'
+        ? 'Pay ' + wizardPaymentTotal.textContent + ' with Square <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>'
+        : 'Continue <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>';
+    }
+    updateContinueEnabled();
+
+    var main = document.querySelector('.wizard-main');
+    if (main) main.scrollTop = 0;
+  }
+
+  wizardBack.addEventListener('click', function () {
+    var idx = STEP_ORDER.indexOf(wizardState.step);
+    if (idx > 0) goToStep(STEP_ORDER[idx - 1]);
+  });
+
+  wizardContinue.addEventListener('click', function () {
+    if (!isStepValid(wizardState.step)) return;
+
+    if (wizardState.step === '4') {
+      var panel = document.querySelector('.wizard-panel[data-panel="4"]');
+      wizardState.name = panel.querySelector('#wizard-name').value.trim();
+      wizardState.phone = panel.querySelector('#wizard-phone').value.trim();
+      wizardState.email = panel.querySelector('#wizard-email').value.trim();
+    }
+
+    if (wizardState.step === '5') {
+      var link = SQUARE_LINKS[wizardState.service];
+      if (link) {
+        window.open(link, '_blank', 'noopener');
+      } else {
+        showToast("Payment link isn't set up yet for this service — we'll follow up to collect payment.");
+      }
+      goToStep('done');
+      return;
+    }
+
+    var idx = STEP_ORDER.indexOf(wizardState.step);
+    goToStep(STEP_ORDER[idx + 1]);
+  });
+
+  function resetWizard() {
+    wizardState = { step: '1', service: null, price: 0, unit: '', date: null, time: null, vehicle: null, upcharge: 0, name: '', phone: '', email: '' };
+    document.querySelectorAll('.wizard-option').forEach(function (o) { o.classList.remove('selected'); });
+    wizardTimeGrid.innerHTML = '';
+    wizardTimeBlock.hidden = true;
+    wizardDateInput.value = '';
+    wizardDateField.classList.remove('invalid');
+    document.querySelectorAll('.wizard-panel[data-panel="4"] input').forEach(function (input) { input.value = ''; });
+    clearInvalid(document.querySelector('.wizard-panel[data-panel="4"]'));
+    wizardSummaryEmpty.hidden = false;
+    wizardSummaryList.hidden = true;
+    goToStep('1');
+  }
+
+  function openModal(serviceName) {
+    lastFocusedEl = document.activeElement;
+    resetWizard();
+    if (serviceName) {
+      var match = document.querySelector('#wizardServiceGrid .wizard-option[data-value="' + serviceName.replace(/"/g, '\\"') + '"]');
+      if (match) {
+        selectOption(document.getElementById('wizardServiceGrid'), match);
+        wizardState.service = match.getAttribute('data-value');
+        wizardState.price = parseFloat(match.getAttribute('data-price'));
+        wizardState.unit = match.getAttribute('data-unit') || '';
+        updateSummary();
+        updateContinueEnabled();
+      }
+    }
+    modalOverlay.classList.add('show');
+    document.body.style.overflow = 'hidden';
+  }
+  function closeModal() {
+    modalOverlay.classList.remove('show');
+    document.body.style.overflow = '';
+    if (lastFocusedEl) lastFocusedEl.focus();
+  }
+
+  document.querySelectorAll('[data-open-modal]').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      openModal(btn.getAttribute('data-service'));
+    });
+  });
+  modalClose.addEventListener('click', closeModal);
+  modalOverlay.addEventListener('click', function (e) {
+    if (e.target === modalOverlay) closeModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && modalOverlay.classList.contains('show')) closeModal();
   });
 
   /* ===== Contact form ===== */
@@ -297,6 +516,29 @@
   prevBtn.addEventListener('click', function () { prev(); restartAuto(); });
   render();
   restartAuto();
+
+  /* ===== Scroll-reveal ===== */
+  var prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!prefersReducedMotion && 'IntersectionObserver' in window) {
+    var revealTargets = document.querySelectorAll(
+      '.section-head, .service-card, .process-step, .membership-banner, .area-pill, ' +
+      '.gallery-card, .faq-item, .contact-form, .info-card, .map-card, .testimonial-carousel'
+    );
+    var revealObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('reveal-in');
+          revealObserver.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -60px 0px' });
+
+    revealTargets.forEach(function (el, i) {
+      el.classList.add('reveal');
+      el.style.transitionDelay = (Math.min(i % 4, 3) * 70) + 'ms';
+      revealObserver.observe(el);
+    });
+  }
 
   /* ===== Smooth-scroll offset safety for in-page anchors on load ===== */
   if (window.location.hash) {
